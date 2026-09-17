@@ -20,3 +20,20 @@
     "nodemon": "^3.0.1"
   }
 }
+1. Do not delete anything else from the OneDrive folder yet.
+2. Press Win + R, type:
+    Shell:Desktop
+    and press Enter.
+3. Check the path. If it shows something like:
+    C:\Users\YourName\OneDrive\Desktop
+    then your Desktop is still linked to OneDrive.
+4. Make sure this normal folder exists:
+    C:\Users\YourName\Desktop
+5. In File Explorer, right-click Desktop → Properties → Location → Restore Default → Apply.
+    The path should become:
+    C:\Users\YourName\Desktop
+6. If Windows asks whether you want to move the files to the new location, click Yes.
+7. Do the same for Documents and Pictures if their paths also contain OneDrive.
+8. Restart the PC, then run Shell:Desktop again. The path should no longer contain OneDrive.
+9. Check the old OneDrive folder and move any files you want to keep into normal local folders.
+10. For missing files, check the Windows Recycle Bin and the OneDrive Recycle Bin online
