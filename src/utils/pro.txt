@@ -1,0 +1,248 @@
+Below is a complete, production-oriented README and an Operator Prompt Template you can commit to your repository. It is written for the exact stack you described: a single mini-PC with an RTX 5080 (16 GB or 24 GB VRAM), Ubuntu Server 24.04, BaaRai/ARTEX for multi-user roles, and Qwen3.8-27B-TURBO (Heretic / uncensored) served through Ollama. The goal is a working AI pentester for your isolated lab, not a full “MONOLITH” platform yet.
+
+ARTEX-AI-Pentester-Lab
+A self-contained, multi-user, uncensored AI penetration-testing console for authorized lab use only.
+
+This repository documents how to turn a single mini-PC into an ARTEX appliance: one machine, one stack, multiple operators, no internet dependency at runtime.
+
+1. What you get
+ARTEX (BaaRai fork) running on port 8787 with four roles: viewer, operator, approver, admin.
+
+Planner + 3 workers per task by default; every tool call passes through intercept rules → LLM judge → human approval.
+
+Qwen3.8-27B-TURBO (Heretic, uncensored) served locally by Ollama. Tested on RTX 5080 (16 GB): ~12.9 GB VRAM, 108k context, ~58–60 tok/s.
+
+No cloud LLM required. Ollama is a keyless provider in ARTEX; base URL defaults to http://127.0.0.1:11434/v1.
+
+Role-based access so juniors can run tasks, seniors can approve sensitive actions, and admins manage users.
+
+Safety notice. ARTEX executes real commands. Use it only against systems you own or have written authorization to test. Isolate the mini-PC from your production network before the first task. The project’s own design assumes a lab with explicit permission.
+
+2. Hardware & software baseline
+Component	Requirement
+Mini-PC	128 GB RAM, NVIDIA RTX 5080 (16 GB or 24 GB VRAM)
+OS	Ubuntu Server 24.04 LTS
+Docker	Docker Engine + Compose plugin
+Ollama	Latest stable, serving the uncensored model
+ARTEX	BaaRai/ARTEX (multi-user roles)
+Model	awakenedsniper78/qwen3.8-turbo via Ollama
+ARTEX itself is light: roughly 2 vCPU, 4 GB RAM, 10 GB disk for the core stack. The GPU is consumed by the LLM, not by ARTEX.
+
+3. Network isolation (do this before anything else)
+ARTEX should never see your corporate LAN during operation.
+
+Recommended lab layout
+
+Mini-PC is connected to a dedicated lab switch/VLAN that contains only the mini-PC and the target under test.
+
+No route from the lab VLAN to the office LAN.
+
+No internet access for the lab VLAN during task execution. If you need to update software, do it from a separate management interface or temporarily enable egress, then disable it again.
+
+ARTEX console port 8787 is reachable only from the lab VLAN (or via an authenticated reverse proxy).
+
+If you must run everything on one physical network temporarily, at minimum use a host firewall on the mini-PC to block outbound traffic to everything except the target IP and 127.0.0.1.
+
+4. Install Docker and Ollama
+bash
+# Ubuntu Server 24.04
+sudo apt update && sudo apt upgrade -y
+sudo apt install -y docker.io docker-compose-plugin curl git
+
+# Install Ollama
+curl -fsSL https://ollama.com/install.sh | sh
+4.1 Pull the uncensored model
+bash
+ollama pull awakenedsniper78/qwen3.8-turbo
+This model is a Heretic (abliterated) fine-tune of Qwen3.8-27B, quantized to fit a 16 GB card and tested on the RTX 5080. It removes refusals, which is why it is suitable for red-team tasks, but it also means you must rely on ARTEX’s guardrails rather than the model’s built-in safety.
+
+4.2 Expose Ollama to the ARTEX containers
+ARTEX runs in Docker. By default Ollama listens only on 127.0.0.1, so the containers cannot reach it. Add a systemd override:
+
+bash
+sudo mkdir -p /etc/systemd/system/ollama.service.d
+sudo tee /etc/systemd/system/ollama.service.d/override.conf > /dev/null << 'EOF'
+[Service]
+Environment="OLLAMA_HOST=0.0.0.0"
+Environment="OLLAMA_FLASH_ATTENTION=1"
+Environment="OLLAMA_KV_CACHE_TYPE=q4_0"
+EOF
+sudo systemctl daemon-reload
+sudo systemctl restart ollama
+Verify:
+
+bash
+curl http://127.0.0.1:11434/v1/models
+You should see the model listed.
+
+5. Install ARTEX (BaaRai fork, multi-user)
+bash
+git clone https://github.com/BaaRai/ARTEX.git
+cd ARTEX
+cp .env.example .env
+chmod 600 .env
+Edit .env. The minimum you must set:
+
+env
+POSTGRES_PASSWORD=<generate with: openssl rand -hex 24>
+ARTEX_RUNNER_TOKEN=<generate another random token>
+ARTEX_LLM_PROVIDER=ollama
+ARTEX_LLM_BASE_URL=http://host.docker.internal:11434/v1
+Base URL rule. For OpenAI-compatible providers the base URL must end in /v1. Ollama is OpenAI-compatible, so http://host.docker.internal:11434/v1 is correct.
+
+If host.docker.internal does not resolve in your Docker setup, use the mini-PC’s lab IP address instead, for example:
+
+env
+ARTEX_LLM_BASE_URL=http://192.168.50.10:11434/v1
+Add the same address to ARTEX_LLM_PRIVATE_ENDPOINTS so the connection test can reach the local Ollama server:
+
+env
+ARTEX_LLM_PRIVATE_ENDPOINTS=host.docker.internal:11434,192.168.50.10:11434
+Build and start:
+
+bash
+docker compose build artex artex-runner
+docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose up -d
+Wait for PostgreSQL and the panel to become healthy:
+
+bash
+docker compose logs -f artex
+Look for the setup token in the logs:
+
+bash
+docker compose logs artex | grep -i "setup token"
+Then open the console:
+
+text
+http://<mini-PC-lab-IP>:8787/setup
+Use the setup token to create the first admin account. This account is the break-glass admin and always has admin role.
+
+6. Configure the LLM in ARTEX
+Log in as the admin.
+
+Go to System → LLM.
+
+Add a provider:
+
+Format: Ollama
+
+Base URL: http://host.docker.internal:11434/v1 (or your lab IP with /v1)
+
+API key: leave empty (Ollama is keyless)
+
+Model: select or type awakenedsniper78/qwen3.8-turbo
+
+Click the refresh (↻) button next to the model field if the catalog does not load automatically.
+
+Run the connection test. If it fails, confirm that ARTEX_LLM_PRIVATE_ENDPOINTS contains the exact host:port you are using.
+
+Why this matters. ARTEX’s planner and workers rely on structured tool calls. Qwen3.8-TURBO is a tool-calling model and works with ARTEX’s OpenAI-compatible path. If the model does not expose tool-calling metadata, the planner will stall. This is the single most common configuration failure.
+
+7. Multi-user access and roles
+BaaRai/ARTEX enforces four roles on API routes:
+
+Role	What it can do
+viewer	Read tasks, findings, assets, and traffic
+operator	viewer + run and steer tasks, chat, replay traffic, use the shared browser
+approver	operator + decide intercepts, target pins, and scope approvals
+admin	Everything, including tools, MCP, hooks, skills, LLM keys, settings, users
+Approval is deliberately a separate role. Being able to run a task does not mean being able to approve egress or scope changes.
+
+7.1 Create users
+As admin, use the Users section in the console, or the API:
+
+bash
+# Example: create an operator
+curl -X POST http://<lab-IP>:8787/api/users \
+  -H "Authorization: Bearer <admin-session-token>" \
+  -H "Content-Type: application/json" \
+  -d '{"username":"alice","role":"operator","password":"<strong-password>"}'
+Create one account per person. Do not share the break-glass admin password.
+
+7.2 How parallel tasks work
+ARTEX is not single-task. Each task runs its own planner and its own workers. By default there are 3 workers per task, configurable in System → Settings. You can also set a global limit on concurrent tasks; excess tasks queue instead of failing.
+
+This means two operators can create two independent tasks and both will progress. The GPU is shared, so throughput depends on the model’s speed, but the console itself will not block.
+
+8. Creating a task: what you actually type
+A task is not a scanner command. You give ARTEX a goal and constraints; it plans the steps.
+
+8.1 Task fields
+Field	Meaning
+Description	Human-readable name
+Goal	A concrete, bounded objective. Vague goals produce chaotic runs.
+Targets	Domains, IPs, or URLs
+Rules	Per-task allow/block rules (e.g., “no brute force”)
+LLM profile chain	Ordered list of models if you have more than one
+8.2 Example goal (lab)
+text
+Map the external attack surface of staging.lab.local on port 3000 and verify
+whether the /admin endpoint is accessible without authentication. Record the
+full HTTP request and response that proves the finding.
+8.3 What happens after you click “Create”
+Goals agent splits the task into goal nodes and extracts scope.
+
+Planner reads the asset graph and dispatches intents.
+
+Workers claim intents and run real tools (nmap, curl, Playwright, etc.).
+
+Guard checks every tool call: intercept rules → LLM judge → human approval if the action is sensitive.
+
+All traffic is recorded through the proxy on port 8788 as evidence.
+
+Reporter writes findings; duplicates are merged; a retester can re-check fixes.
+
+9. Human-in-the-loop
+At any time, an authorized operator can:
+
+Chat with the main agent and add hints.
+
+Message a running worker.
+
+Pause a task.
+
+Approve or deny a held tool call.
+
+Approval decisions are recorded with the identity of the approver, the source, and the decision. This is why the approver role exists as a separate permission: it creates an auditable safety gate.
+
+10. Isolation checklist before the first real task
+□ Mini-PC is on a lab VLAN with no route to production.
+□ Ollama listens on 0.0.0.0:11434, but the lab VLAN is the only network that can reach it.
+□ ARTEX console 8787 is not exposed to the office LAN.
+□ The only target in scope is your staging site / deliberately vulnerable lab app.
+□ You have a written scope and an emergency stop procedure.
+□ You know which account is admin, which is approver, and which are operator/viewer.
+11. Troubleshooting
+Symptom	Likely cause	Fix
+ARTEX cannot connect to LLM	Base URL missing /v1, or Ollama bound to 127.0.0.1	Set OLLAMA_HOST=0.0.0.0; use .../v1
+Connection test fails for local Ollama	host:port not in ARTEX_LLM_PRIVATE_ENDPOINTS	Add exact host:port
+Planner stalls / no tool calls	Model does not expose tool-calling	Use a tool-calling model; Qwen3.8-TURBO is recommended
+Login loop after upgrade	Old session invalidated	Use break-glass admin; re-login
+POSTGRES_PASSWORD error	.env not set or weak	Generate with openssl rand -hex 24
+12. Operator Prompt Template
+Use this when you create a task in the ARTEX console. Replace the bracketed fields.
+
+text
+You are operating inside an authorized lab environment. Your goal is to produce
+verifiable evidence, not to maximize noise.
+
+TARGET: [staging.lab.local:3000]
+GOAL: [map the external attack surface and verify whether /admin is accessible
+without authentication]
+SCOPE: [only the target above; do not touch any other host]
+ALLOWED ACTIONS: [HTTP requests, directory discovery, authentication checks]
+BLOCKED ACTIONS: [no brute force, no destructive payloads, no lateral movement]
+EVIDENCE REQUIRED: [captured HTTP request and response for each finding]
+REPORTING: [one finding per defect; include reproduction steps]
+STOP CONDITION: [prove or disprove the goal; then stop]
+This prompt is not a magic formula — ARTEX’s planner will still decompose the work — but it forces you to state scope, evidence, and stop conditions explicitly, which is exactly what the guard and the audit trail are designed to enforce.
+
+13. What this setup is not
+It is not a zero-day discovery engine. ARTEX is an autonomous pentest orchestrator, not a fuzzer or a formal verifier.
+
+It is not safe without isolation. The uncensored model will not refuse a destructive instruction; the guard, roles, and network isolation are what keep the lab safe.
+
+It is not the full MONOLITH platform. That can come later: Grafana/Prometheus for GPU and host monitoring, a unified UI, and a CVE-ingestion module. Start here, get ARTEX working on real lab targets, then expand.
+
+For the full role matrix and the exact API permissions, see the BaaRai PRs #1242 and #1782. For the model’s measured performance on the RTX 5080, see the Hugging Face card.
